@@ -1,0 +1,77 @@
+name: JSJ AI V121 Android CI Build & Test
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-ci.yml'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'android/**'
+  workflow_dispatch:
+
+jobs:
+  android-unit-test-and-debug-apk:
+    name: Build & Test JSJ AI V121 (121.1.0 / Code 121)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK (API 34)
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Platform 34 & Build-Tools 34.0.0
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x android/gradlew
+
+      - name: Verify JSJ AI V121 version lock
+        run: |
+          grep -q 'applicationId = "com.jsjai.app"' android/app/build.gradle.kts
+          grep -q 'versionCode = 121' android/app/build.gradle.kts
+          grep -q 'versionName = "121.1.0"' android/app/build.gradle.kts
+
+      - name: Run Clean, Unit Tests & Debug APK Build
+        working-directory: android
+        run: |
+          ./gradlew clean :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Compute Debug APK SHA-256
+        run: |
+          sha256sum android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Unit Test Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jsj-v121-unit-test-reports
+          path: android/app/build/reports/tests/testDebugUnitTest/
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: jsj-ai-v121-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
