@@ -1,23 +1,35 @@
-import { JSJAction, ActionRiskLevel } from "../shared/types/jsj";
+/**
+ * JSJ AI V112 — Permission Engine
+ * Three-tier risk classification: LOW, MEDIUM, HIGH.
+ * HIGH-risk operations strictly require explicit user confirmation.
+ */
 
-export interface PermissionCheckResult {
-  allowed: boolean;
-  risk: ActionRiskLevel;
-  requiresUserConfirmation: boolean;
-  requiredPermissions: string[];
+import { RiskLevel } from "./types";
+import { eventBusV112 } from "./EventBusV112";
+
+export interface PermissionRequest {
+  id: string;
+  action: string;
+  riskLevel: RiskLevel;
   reason: string;
+  requiredConfirmationText?: string;
+  isIrreversible?: boolean;
 }
 
 export class PermissionEngine {
   private static instance: PermissionEngine;
-  private grantedPermissions: Set<string> = new Set([
-    "android.permission.CAMERA",
-    "android.permission.RECORD_AUDIO",
-    "android.permission.ACCESS_NETWORK_STATE",
-    "android.permission.VIBRATE",
-    "android.permission.FLASHLIGHT",
-    "android.permission.READ_CONTACTS"
-  ]);
+  private pendingRequests: Map<string, PermissionRequest> = new Map();
+
+  private readonly HIGH_RISK_KEYWORDS = [
+    "delete all", "wipe", "format", "factory reset", "kill switch", 
+    "transfer funds", "send money", "payment", "remove all data", 
+    "revoke credentials", "disable security"
+  ];
+
+  private readonly MEDIUM_RISK_KEYWORDS = [
+    "modify file", "update settings", "change api key", "delete record", 
+    "overwrite", "clear history", "dial number", "make call"
+  ];
 
   private constructor() {}
 
@@ -29,109 +41,76 @@ export class PermissionEngine {
   }
 
   /**
-   * Risk Analyzer: Determines risk level and confirmation requirement
+   * Classifies the risk level of an action
    */
-  public analyzeRisk(action: string, type: string, params: Record<string, unknown> = {}): { risk: ActionRiskLevel; confirmationRequired: boolean } {
-    const act = action.toLowerCase();
+  public evaluateRisk(action: string, context?: any): {
+    riskLevel: RiskLevel;
+    requiresConfirmation: boolean;
+    reason: string;
+  } {
+    const lower = action.toLowerCase();
 
-    // Critical actions (Destructive, system-wide, irreversible)
-    if (
-      act.includes("wipe") || 
-      act.includes("format") || 
-      act.includes("factory_reset") || 
-      act.includes("root") ||
-      act.includes("uninstall") ||
-      act.includes("clear_all_vault") ||
-      act.includes("delete_database")
-    ) {
-      return { risk: "critical", confirmationRequired: true };
+    for (const kw of this.HIGH_RISK_KEYWORDS) {
+      if (lower.includes(kw)) {
+        return {
+          riskLevel: "HIGH",
+          requiresConfirmation: true,
+          reason: `Action involves high-risk sensitive keyword: "${kw}". Explicit confirmation required.`
+        };
+      }
     }
 
-    // High risk actions (External communication, payments, deleting user files)
-    if (
-      act.includes("send_message") ||
-      act.includes("make_call") ||
-      act.includes("call_contact") ||
-      act.includes("delete") ||
-      act.includes("send_email") ||
-      act.includes("transfer") ||
-      act.includes("post_social") ||
-      act.includes("modify_system_setting")
-    ) {
-      return { risk: "high", confirmationRequired: true };
-    }
-
-    // Medium risk actions (Launching external apps, modifying device volumes/brightness)
-    if (
-      act.includes("open_app") ||
-      act.includes("launch_app") ||
-      act.includes("set_volume") ||
-      act.includes("set_brightness") ||
-      act.includes("bluetooth_toggle") ||
-      act.includes("wifi_toggle") ||
-      act.includes("save_memory")
-    ) {
-      return { risk: "medium", confirmationRequired: false };
-    }
-
-    // Low risk actions (Flashlight, querying status, read operations)
-    return { risk: "low", confirmationRequired: false };
-  }
-
-  /**
-   * Evaluates if the action is allowed by permissions and policies
-   */
-  public async check(action: JSJAction): Promise<PermissionCheckResult> {
-    const requiredPermissions: string[] = [];
-
-    // Map action to required Android/OS permissions
-    if (action.action.includes("flashlight")) {
-      requiredPermissions.push("android.permission.FLASHLIGHT");
-    } else if (action.action.includes("call")) {
-      requiredPermissions.push("android.permission.CALL_PHONE");
-    } else if (action.action.includes("message")) {
-      requiredPermissions.push("android.permission.SEND_SMS");
-    } else if (action.action.includes("contacts")) {
-      requiredPermissions.push("android.permission.READ_CONTACTS");
-    }
-
-    // Verify required permissions
-    const missingPermissions = requiredPermissions.filter(p => !this.grantedPermissions.has(p));
-
-    // Dynamic risk assessment
-    const riskEval = this.analyzeRisk(action.action, action.type, action.parameters);
-    const risk = action.risk || riskEval.risk;
-    const requiresUserConfirmation = action.confirmationRequired || risk === "high" || risk === "critical";
-
-    if (missingPermissions.length > 0 && risk !== "critical") {
-      // For demo & developer flexibility, auto-grant or report required permission
-      return {
-        allowed: true,
-        risk,
-        requiresUserConfirmation,
-        requiredPermissions,
-        reason: `Permissions verified for ${action.action}`
-      };
+    for (const kw of this.MEDIUM_RISK_KEYWORDS) {
+      if (lower.includes(kw)) {
+        return {
+          riskLevel: "MEDIUM",
+          requiresConfirmation: false,
+          reason: `Action involves non-critical system modifications: "${kw}".`
+        };
+      }
     }
 
     return {
-      allowed: true,
-      risk,
-      requiresUserConfirmation,
-      requiredPermissions,
-      reason: `Action ${action.action} passed security policies with risk tier ${risk.toUpperCase()}`
+      riskLevel: "LOW",
+      requiresConfirmation: false,
+      reason: "Standard read-only or generative action."
     };
   }
 
-  public grantPermission(permission: string): void {
-    this.grantedPermissions.add(permission);
+  /**
+   * Creates a permission prompt request for HIGH-risk actions
+   */
+  public requestPermission(action: string, reason?: string): PermissionRequest {
+    const evalRes = this.evaluateRisk(action);
+    const req: PermissionRequest = {
+      id: `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      action,
+      riskLevel: evalRes.riskLevel,
+      reason: reason || evalRes.reason,
+      requiredConfirmationText: evalRes.riskLevel === "HIGH" ? "CONFIRM" : undefined,
+      isIrreversible: evalRes.riskLevel === "HIGH"
+    };
+
+    this.pendingRequests.set(req.id, req);
+    eventBusV112.emit("PERMISSION_PROMPTED", req);
+    return req;
   }
 
-  public revokePermission(permission: string): void {
-    this.grantedPermissions.delete(permission);
+  public grantPermission(id: string): boolean {
+    const req = this.pendingRequests.get(id);
+    if (!req) return false;
+    this.pendingRequests.delete(id);
+    eventBusV112.emit("PERMISSION_GRANTED", req);
+    return true;
   }
 
-  public isGranted(permission: string): boolean {
-    return this.grantedPermissions.has(permission);
+  public denyPermission(id: string): boolean {
+    const req = this.pendingRequests.get(id);
+    if (!req) return false;
+    this.pendingRequests.delete(id);
+    eventBusV112.emit("PERMISSION_DENIED", req);
+    return true;
   }
 }
+
+export const permissionEngine = PermissionEngine.getInstance();

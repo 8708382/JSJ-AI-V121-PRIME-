@@ -1,226 +1,285 @@
 /**
- * JSJ AI V111 Evolution Core - Type Definitions
- * Version: 111.0.0
+ * JSJ AI V115 — Sovereign Intelligence Orchestration Layer
+ * Master Types & Data Contracts
  */
 
-export type AITaskType = "CHAT" | "CODE" | "REASONING" | "IMAGE" | "VISION" | "FAST";
+export type V115AgentRole =
+  | "CHAT_AGENT"
+  | "REASONING_AGENT"
+  | "RESEARCH_AGENT"
+  | "CODE_AGENT"
+  | "VISION_AGENT"
+  | "IMAGE_AGENT"
+  | "PLANNING_AGENT"
+  | "TASK_AGENT"
+  | "MEMORY_AGENT"
+  | "DEVICE_AGENT"
+  | "SECURITY_AGENT"
+  | "VERIFICATION_AGENT"
+  | "CROSS_DOMAIN_AGENT"
+  | "QUALITY_CONTROL_AGENT"
+  | "EVIDENCE_AGENT"
+  | "PERFORMANCE_AGENT";
 
-export type AIProviderId = "gemini" | "openai" | "anthropic" | "deepseek" | "custom";
+export type V115RequestComplexity =
+  | "SIMPLE"
+  | "NORMAL"
+  | "COMPLEX"
+  | "MULTI_STEP"
+  | "RESEARCH"
+  | "CODING"
+  | "VISION"
+  | "IMAGE"
+  | "DEVICE"
+  | "AUTONOMOUS"
+  | "CROSS_DOMAIN";
 
-export interface AIProviderMetadata {
+export type V115SecurityRisk = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+
+export type V115TaskState =
+  | "CREATED"
+  | "PLANNING"
+  | "WAITING_INPUT"
+  | "WAITING_PERMISSION"
+  | "RUNNING"
+  | "PAUSED"
+  | "RETRYING"
+  | "VERIFYING"
+  | "RECOVERING"
+  | "COMPLETED"
+  | "FAILED"
+  | "CANCELLED";
+
+export type V115BenchmarkStatus = "PASS" | "FAIL" | "PARTIAL" | "NOT_CONFIGURED";
+
+export interface V115AgentDescriptor {
   id: string;
-  provider: AIProviderId;
+  role: V115AgentRole;
   name: string;
-  model: string;
-  baseUrl?: string;
-  status: "connected" | "testing" | "failed" | "rate_limited" | "untested";
-  latencyMs?: number;
-  lastTestedAt?: string;
-  errorMessage?: string;
-  isDefault?: boolean;
-  supportedTasks: AITaskType[];
-}
-
-export interface AIModelInfo {
-  id: string;
-  name: string;
-  provider: AIProviderId;
-  taskType: AITaskType;
-  contextWindow: number;
   description: string;
-  supportsStreaming: boolean;
-  supportsVision: boolean;
+  capabilities: string[];
+  allowedTools: string[];
+  deniedTools: string[];
+  riskLevel: V115SecurityRisk;
+  status: "IDLE" | "WORKING" | "WAITING_APPROVAL" | "DEGRADED" | "OFFLINE";
+  timeoutMs: number;
+  maxRetries: number;
+  metrics: {
+    tasksCompleted: number;
+    tasksFailed: number;
+    avgLatencyMs: number;
+    lastActiveAt?: string;
+  };
 }
 
-// Memory Brain V111 5 Partitions
-export type MemoryPartition = "profile" | "project" | "conversation" | "task" | "temporary";
+export type V115EventType =
+  | "MESSAGE_RECEIVED"
+  | "INTENT_DETECTED"
+  | "PLAN_CREATED"
+  | "AGENT_SELECTED"
+  | "AGENT_STARTED"
+  | "AGENT_COMPLETED"
+  | "TOOL_SELECTED"
+  | "TOOL_COMPLETED"
+  | "MODEL_SELECTED"
+  | "MODEL_FAILED"
+  | "TASK_STARTED"
+  | "TASK_PROGRESS"
+  | "TASK_PAUSED"
+  | "TASK_RESUMED"
+  | "VERIFICATION_STARTED"
+  | "VERIFICATION_FAILED"
+  | "RECOVERY_STARTED"
+  | "TASK_COMPLETED"
+  | "MEMORY_UPDATED"
+  | "SECURITY_BLOCK"
+  | "APPROVAL_REQUIRED"
+  | "EXECUTIVE_ANALYSIS_STARTED"
+  | "EXECUTIVE_ANALYSIS_COMPLETED"
+  | "MISSION_MATCH_FOUND"
+  | "MISSION_CREATED"
+  | "NEXT_ACTION_RECOMMENDED"
+  | "EXECUTION_STARTED"
+  | "EXECUTION_COMPLETED"
+  | "VERIFICATION_COMPLETED"
+  | "EXECUTIVE_ANALYSIS_FAILED"
+  | "LIVE_MEMORY_LOAD_STARTED"
+  | "LIVE_MEMORY_LOAD_COMPLETED"
+  | "CHECKPOINT_CREATED"
+  | "CHECKPOINT_UPDATED"
+  | "CHECKPOINT_RESTORED"
+  | "CHECKPOINT_INVALIDATED"
+  | "MISSION_RESUME_RECOMMENDED"
+  | "MISSION_RESUME_STARTED"
+  | "MISSION_RESUME_COMPLETED"
+  | "MISSION_RESUME_BLOCKED"
+  | "WHILE_AWAY_SUMMARY_READY";
 
-export interface MemoryRecord {
+export interface V115Event {
   id: string;
-  partition: MemoryPartition;
+  timestamp: string;
+  type: V115EventType;
+  action: string;
+  status: "INFO" | "SUCCESS" | "WARNING" | "ERROR";
+  agentRole?: V115AgentRole;
+  taskId?: string;
+  metadata?: Record<string, any>;
+}
+
+// -------------------------------------------------------------
+// Evidence / Claim Graph Types
+// -------------------------------------------------------------
+export type ClaimClassification = "FACT" | "INFERENCE" | "OPINION" | "UNCERTAINTY";
+
+export interface ClaimNode {
+  id: string;
+  text: string;
+  classification: ClaimClassification;
+  confidence: number; // 0.0 to 1.0
+  sourceIds: string[];
+  verificationStatus: "CONFIRMED" | "ESTIMATED" | "INFERRED" | "NOT_VERIFIED" | "FAILED";
+  contradictionNotes?: string[];
+}
+
+export interface EvidenceSource {
+  id: string;
+  title: string;
+  url?: string;
+  snippet: string;
+  authoritativeScore: number; // 0-100
+  domainType: "OFFICIAL" | "ACADEMIC" | "MEDIA" | "COMMUNITY" | "UNKNOWN";
+  reliabilityRating: "HIGH" | "MEDIUM" | "LOW";
+  retrievedAt: string;
+}
+
+export interface EvidenceGraphData {
+  id: string;
+  topic: string;
+  claims: ClaimNode[];
+  sources: EvidenceSource[];
+  facts: string[];
+  inferences: string[];
+  opinions: string[];
+  uncertainties: string[];
+  synthesisSummary: string;
+  hasSufficientEvidence: boolean;
+  timestamp: string;
+}
+
+// -------------------------------------------------------------
+// Memory Reasoning V2 Types
+// -------------------------------------------------------------
+export type MemoryLayerV2 =
+  | "PROFILE"
+  | "PROJECT"
+  | "CONVERSATION"
+  | "TASK"
+  | "KNOWLEDGE"
+  | "EPISODIC"
+  | "SEMANTIC";
+
+export interface MemoryRecordV3 {
+  id: string;
+  layer: MemoryLayerV2;
   title: string;
   content: string;
+  importance: number; // 1 to 10
   tags: string[];
-  relevanceScore?: number;
-  pinned?: boolean;
   createdAt: string;
-  updatedAt: string;
+  lastAccessedAt: string;
+  accessCount: number;
+  decayScore: number; // calculated over time
+  conflictResolved?: boolean;
 }
 
-// Action Engine Stages
-export type ActionStage = 
-  | "UNDERSTAND" 
-  | "PLAN" 
-  | "PERMISSION_CHECK" 
-  | "EXECUTE" 
-  | "VERIFY" 
-  | "REPORT";
-
-export type ActionStatus = 
-  | "PENDING" 
-  | "CONFIRMATION_REQUIRED" 
-  | "EXECUTING" 
-  | "COMPLETED" 
-  | "FAILED" 
-  | "CANCELLED";
-
-export interface ActionPlan {
-  id: string;
-  intent: string;
-  description: string;
-  stages: ActionStage[];
-  currentStage: ActionStage;
-  isSensitive: boolean;
-  requiresUserConfirmation: boolean;
-  confirmationPrompt?: string;
-  status: ActionStatus;
-  result?: any;
-  error?: string;
-  timestamp: number;
-}
-
-// Device Bridge
-export type DeviceCapability = 
-  | "camera" 
-  | "torch" 
-  | "contacts" 
-  | "phone" 
-  | "gallery" 
-  | "notifications" 
-  | "apps" 
-  | "device_info";
-
-export type DeviceActionResultStatus = 
-  | "SUCCESS" 
-  | "FAILED" 
-  | "PERMISSION_REQUIRED" 
-  | "UNSUPPORTED" 
-  | "CANCELLED";
-
-export interface DeviceActionResult {
-  capability: DeviceCapability;
-  action: string;
-  status: DeviceActionResultStatus;
-  data?: any;
-  message: string;
-  timestamp: number;
-}
-
-// Multi-Step Task Orchestration
-export interface OrchestratedTaskStep {
-  id: string;
-  stepNumber: number;
-  title: string;
-  description: string;
-  status: "pending" | "running" | "completed" | "failed" | "skipped";
-  output?: string;
-  error?: string;
-  retries: number;
-}
-
-export interface OrchestratedTask {
+// -------------------------------------------------------------
+// TaskGraph V4 Types
+// -------------------------------------------------------------
+export interface TaskGraphV4Node {
   id: string;
   title: string;
+  description: string;
+  agentRole: V115AgentRole;
+  tool?: string;
+  dependencies: string[];
+  canRunInParallel: boolean;
+  state: V115TaskState;
+  retryCount: number;
+  maxRetries: number;
+  requiresConfirmation: boolean;
+  checkpointData?: any;
+  startedAt?: string;
+  completedAt?: string;
+  durationMs?: number;
+  output?: any;
+  error?: string;
+  verificationReport?: {
+    verified: boolean;
+    confidence: number;
+    details: string;
+  };
+}
+
+export interface TaskGraphV4 {
+  id: string;
   goal: string;
-  progressPercent: number;
-  currentStepIndex: number;
-  steps: OrchestratedTaskStep[];
-  status: "idle" | "running" | "completed" | "failed" | "paused";
+  complexity: V115RequestComplexity;
+  nodes: TaskGraphV4Node[];
+  overallState: V115TaskState;
   createdAt: string;
   updatedAt: string;
+  checkpointId?: string;
+  completedNodesCount: number;
+  totalNodesCount: number;
+  progressPercentage: number;
 }
 
-// Image Studio V111
-export type ImageStudioOperation = 
-  | "TEXT_TO_IMAGE" 
-  | "IMAGE_TO_EDIT" 
-  | "IMAGE_TO_HD" 
-  | "BACKGROUND_REMOVE" 
-  | "OBJECT_MODIFY" 
-  | "STYLE_CHANGE" 
-  | "IMAGE_VARIATIONS";
-
-export interface ImageHistoryRecord {
+// -------------------------------------------------------------
+// User Approval Types
+// -------------------------------------------------------------
+export interface UserApprovalRequestV2 {
   id: string;
-  url: string;
-  operation: ImageStudioOperation;
-  prompt: string;
+  taskId: string;
+  nodeId?: string;
+  agentRole: V115AgentRole;
+  action: string;
+  why: string;
+  risk: V115SecurityRisk;
+  whatWillHappen: string;
+  requiredPermission: string;
   timestamp: string;
-  dimensions?: { width: number; height: number };
+  resolved: boolean;
+  approved?: boolean;
 }
 
-// Event Bus Events
-export type V111EventType = 
-  | "CHAT_STARTED" 
-  | "CHAT_STREAM" 
-  | "CHAT_COMPLETED" 
-  | "IMAGE_STARTED" 
-  | "IMAGE_COMPLETED" 
-  | "IMAGE_FAILED" 
-  | "TASK_STARTED" 
-  | "TASK_PROGRESS" 
-  | "TASK_COMPLETED" 
-  | "DEVICE_ACTION_STARTED" 
-  | "DEVICE_ACTION_COMPLETED" 
-  | "DEVICE_ACTION_FAILED" 
-  | "VOICE_STARTED" 
-  | "VOICE_STOPPED" 
-  | "MODEL_CHANGED" 
-  | "MEMORY_UPDATED" 
-  | "SYSTEM_ERROR";
-
-export interface V111Event<T = any> {
-  id: string;
-  type: V111EventType;
-  payload: T;
-  timestamp: number;
-  source: string;
-}
-
-// Diagnostics
-export type SubsystemHealthStatus = "HEALTHY" | "DEGRADED" | "UNAVAILABLE" | "PERMISSION_REQUIRED";
-
-export interface SubsystemHealth {
-  status: SubsystemHealthStatus;
-  latencyMs?: number;
-  message: string;
+// -------------------------------------------------------------
+// Benchmarks & Telemetry Types
+// -------------------------------------------------------------
+export interface SubsystemHealthV115 {
+  key: string;
+  name: string;
+  status: "HEALTHY" | "DEGRADED" | "FAILED" | "NOT_CONFIGURED";
+  latencyMs: number;
+  details: string;
   lastChecked: string;
 }
 
-export interface SystemDiagnosticsReport {
-  ai: SubsystemHealth;
-  memory: SubsystemHealth;
-  storage: SubsystemHealth;
-  image: SubsystemHealth;
-  voice: SubsystemHealth;
-  device: SubsystemHealth;
-  tasks: SubsystemHealth;
-  security: SubsystemHealth;
-  overall: "HEALTHY" | "DEGRADED" | "CRITICAL";
-  timestamp: string;
-  version: string;
-  build: string;
+export interface BenchmarkCategoryResult {
+  category: string;
+  status: V115BenchmarkStatus;
+  latencyMs: number;
+  notes: string;
 }
 
-export type SystemHealthReport = SystemDiagnosticsReport;
-
-export type AIProviderConfig = AIProviderMetadata & { 
-  apiKey?: string; 
-  endpoint?: string; 
-  enabled?: boolean; 
-  maskedKey?: string; 
-};
-
-export type DeviceActionResponse = DeviceActionResult;
-
-// Version & Evolution State
-export interface V111VersionInfo {
-  product: string;
-  version: string;
-  internalBuild: string;
-  releaseName: string;
-  backwardCompatibleWith: string[];
-  migrationStatus: "COMPLETED" | "IN_PROGRESS" | "PENDING";
-  featureFlags: Record<string, boolean>;
-  rollbackVersion: string;
+export interface V115BenchmarkRun {
+  id: string;
+  timestamp: string;
+  results: BenchmarkCategoryResult[];
+  ttftMs: number;
+  routingLatencyMs: number;
+  planningLatencyMs: number;
+  memoryLatencyMs: number;
+  totalLatencyMs: number;
+  passCount: number;
+  totalCount: number;
 }

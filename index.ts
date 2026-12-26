@@ -1,16 +1,21 @@
+/**
+ * JSJ AI V112 — COGNITIVE SUPERCORE
+ * Master Module Exports
+ */
+
 export * from "./types";
-export * from "./EventBus";
-export * from "./SecurityCore";
-export * from "./RecoveryManager";
-export * from "./PerformanceManager";
-export * from "./MemoryBrain";
-export * from "./DeviceBridge";
-export * from "./ActionEngineAdapter";
-export * from "./TaskOrchestrator";
-export * from "./VisionEngine";
-export * from "./VoiceEngine";
-export * from "./ImageStudio";
+export * from "./EventBusV112";
+export * from "./IntentEngine";
 export * from "./ContextEngine";
-export * from "./IntelligenceRouter";
-export * from "./DiagnosticsEngine";
-export * from "./EvolutionCore";
+export * from "./SuperModelRouter";
+export * from "./ParallelProcessor";
+export * from "./ToolOrchestrator";
+export * from "./VerificationEngine";
+export * from "./SemanticMemoryIndex";
+export * from "./TaskGraphEngine";
+export * from "./PermissionEngine";
+export * from "./CodeAgent";
+export * from "./SelfHealingEngine";
+export * from "./ResponseController";
+export * from "./DiagnosticsEngineV112";
+export * from "./CognitiveSuperCore";

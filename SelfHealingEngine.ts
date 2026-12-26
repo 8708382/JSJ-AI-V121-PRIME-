@@ -1,36 +1,37 @@
-import { Task, TaskStep, DeadLetterTask, TaskStepCheckpoint } from "../shared/types/jsj";
-import { EventStream } from "./EventStream";
+/**
+ * JSJ AI V112 — Self-Healing Engine
+ * Autonomous fault detection, classification, bounded retry, and graceful degradation.
+ * Strictly avoids infinite retry loops by imposing bounded circuit breakers.
+ */
 
-export type ErrorClassificationType = 
-  | "transient"
-  | "permission_blocked"
-  | "fatal_syntax"
-  | "agent_timeout"
-  | "unrecoverable";
+import { eventBusV112 } from "./EventBusV112";
 
-export interface HealingDecision {
-  canRetry: boolean;
-  backoffMs: number;
-  useFallbackAgent: boolean;
-  fallbackAgentId?: string;
-  classification: ErrorClassificationType;
-  action: "retry_immediate" | "retry_backoff" | "fallback_agent" | "rollback_checkpoint" | "send_to_dlq";
-  reason: string;
+export type FaultCategory = 
+  | "AI_TIMEOUT" 
+  | "RATE_LIMIT" 
+  | "NETWORK_OFFLINE" 
+  | "STORAGE_QUOTA" 
+  | "AUTH_INVALID" 
+  | "HARDWARE_PERMISSION" 
+  | "UNKNOWN_ERROR";
+
+export interface FaultReport {
+  id: string;
+  subsystem: string;
+  category: FaultCategory;
+  rawError: string;
+  retryAttempt: number;
+  maxRetries: number;
+  resolved: boolean;
+  actionTaken: string;
+  timestamp: string;
 }
 
 export class SelfHealingEngine {
   private static instance: SelfHealingEngine;
-  private deadLetterQueue: Map<string, DeadLetterTask> = new Map();
-  private maxRetriesDefault = 3;
-
-  // Agent Fallback Matrix
-  private agentFallbackMatrix: Record<string, string> = {
-    coding: "research",
-    research: "business",
-    image: "coding",
-    device: "coding",
-    business: "research"
-  };
+  private faultHistory: FaultReport[] = [];
+  private retryTracker: Map<string, number> = new Map(); // key -> retry count
+  private readonly MAX_RETRIES = 2; // Strict safety ceiling
 
   private constructor() {}
 
@@ -42,185 +43,147 @@ export class SelfHealingEngine {
   }
 
   /**
-   * Classifies error to determine self-healing path
+   * Classifies error string or object into deterministic category
    */
-  public classifyError(error: string | Error | any): ErrorClassificationType {
-    const msg = (typeof error === "string" ? error : error?.message || "").toLowerCase();
+  public classifyError(error: any): FaultCategory {
+    const msg = (error?.message || String(error || "")).toLowerCase();
 
-    if (msg.includes("timeout") || msg.includes("timed out") || msg.includes("etimedout")) {
-      return "agent_timeout";
+    if (msg.includes("timeout") || msg.includes("timed out") || msg.includes("deadline exceeded")) {
+      return "AI_TIMEOUT";
     }
-    if (msg.includes("permission") || msg.includes("denied") || msg.includes("unauthorized") || msg.includes("scope")) {
-      return "permission_blocked";
+    if (msg.includes("429") || msg.includes("rate limit") || msg.includes("quota exceeded") || msg.includes("resource exhausted")) {
+      return "RATE_LIMIT";
     }
-    if (msg.includes("syntax") || msg.includes("typeerror") || msg.includes("referenceerror") || msg.includes("null pointer")) {
-      return "fatal_syntax";
+    if (msg.includes("offline") || msg.includes("failed to fetch") || msg.includes("network error") || msg.includes("enetunreach")) {
+      return "NETWORK_OFFLINE";
     }
-    if (msg.includes("network") || msg.includes("503") || msg.includes("rate limit") || msg.includes("socket") || msg.includes("transient")) {
-      return "transient";
+    if (msg.includes("quota") || msg.includes("storage full") || msg.includes("localstorage")) {
+      return "STORAGE_QUOTA";
     }
-    return "unrecoverable";
+    if (msg.includes("401") || msg.includes("403") || msg.includes("api key") || msg.includes("unauthorized") || msg.includes("invalid key")) {
+      return "AUTH_INVALID";
+    }
+    if (msg.includes("permission") || msg.includes("notallowederror")) {
+      return "HARDWARE_PERMISSION";
+    }
+
+    return "UNKNOWN_ERROR";
   }
 
   /**
-   * Calculates healing decision with exponential backoff and fallback
+   * Heals an execution failure using safe fallback cascading
    */
-  public evaluateHealing(step: TaskStep, error: any): HealingDecision {
-    const classification = this.classifyError(error);
-    const retryLimit = step.maxRetries || this.maxRetriesDefault;
-    const currentRetries = step.retryCount || 0;
+  public async handleFault<T>(params: {
+    subsystem: string;
+    actionKey: string;
+    error: any;
+    primaryFn: () => Promise<T>;
+    fallbackFn?: () => Promise<T>;
+  }): Promise<{ success: boolean; result?: T; report: FaultReport }> {
+    const { subsystem, actionKey, error, primaryFn, fallbackFn } = params;
+    const category = this.classifyError(error);
+    const currentRetries = this.retryTracker.get(actionKey) || 0;
 
-    // Transient or Timeout: Retry with Exponential Backoff
-    if ((classification === "transient" || classification === "agent_timeout") && currentRetries < retryLimit) {
-      const backoffMs = Math.min(8000, 400 * Math.pow(2, currentRetries));
-      return {
-        canRetry: true,
-        backoffMs,
-        useFallbackAgent: false,
-        classification,
-        action: "retry_backoff",
-        reason: `Transient error (${classification}). Attempting retry #${currentRetries + 1} with ${backoffMs}ms backoff.`
+    eventBusV112.emit("RECOVERY_STARTED", { subsystem, category, retryAttempt: currentRetries });
+
+    // 1. Auth failure: Stop immediately, do not loop
+    if (category === "AUTH_INVALID") {
+      this.retryTracker.set(actionKey, 0);
+      const report: FaultReport = {
+        id: `fault_${Date.now()}`,
+        subsystem,
+        category,
+        rawError: error?.message || String(error),
+        retryAttempt: currentRetries,
+        maxRetries: this.MAX_RETRIES,
+        resolved: false,
+        actionTaken: "Reported missing or invalid API credentials to user. Stopped immediately to prevent lockout.",
+        timestamp: new Date().toISOString()
       };
+      this.recordFault(report);
+      return { success: false, report };
     }
 
-    // Fatal Syntax or Exhausted Retries: Try Fallback Agent
-    if (currentRetries < retryLimit && this.agentFallbackMatrix[step.agent]) {
-      const fallbackAgentId = step.fallbackAgent || this.agentFallbackMatrix[step.agent];
-      return {
-        canRetry: true,
-        backoffMs: 200,
-        useFallbackAgent: true,
-        fallbackAgentId,
-        classification,
-        action: "fallback_agent",
-        reason: `Agent '${step.agent}' encountered ${classification}. Handing off step to fallback specialist '${fallbackAgentId}'.`
-      };
-    }
+    // 2. Safe Retry if below ceiling
+    if (currentRetries < this.MAX_RETRIES && (category === "AI_TIMEOUT" || category === "RATE_LIMIT")) {
+      this.retryTracker.set(actionKey, currentRetries + 1);
+      const delay = (currentRetries + 1) * 800;
+      await new Promise(r => setTimeout(r, delay));
 
-    // Permission blocked: Rollback to safe checkpoint or route to DLQ
-    if (classification === "permission_blocked") {
-      return {
-        canRetry: false,
-        backoffMs: 0,
-        useFallbackAgent: false,
-        classification,
-        action: "rollback_checkpoint",
-        reason: `Permission boundary blocked execution. Checkpoint rollback initiated.`
-      };
-    }
-
-    // Otherwise permanently failed -> Dead Letter Queue
-    return {
-      canRetry: false,
-      backoffMs: 0,
-      useFallbackAgent: false,
-      classification: "unrecoverable",
-      action: "send_to_dlq",
-      reason: `Maximum retries exceeded (${currentRetries}/${retryLimit}). Route to Dead-Letter Queue.`
-    };
-  }
-
-  /**
-   * Registers a failed task into the Dead-Letter Queue (DLQ)
-   */
-  public sendToDLQ(task: Task, failedStep: TaskStep, errorMsg: string): DeadLetterTask {
-    const classification = this.classifyError(errorMsg);
-    const dlqItem: DeadLetterTask = {
-      taskId: task.id,
-      title: task.title,
-      failedStepId: failedStep.id,
-      agentId: failedStep.agent,
-      errorClassification: classification,
-      errorMessage: errorMsg,
-      failedAt: new Date().toISOString(),
-      retryAttempts: failedStep.retryCount,
-      recoveryOptions: [
-        "Rollback to last stable checkpoint",
-        "Override with specialist fallback agent",
-        "Manual parameter adjustment & re-queue",
-        "Purge task"
-      ]
-    };
-
-    this.deadLetterQueue.set(task.id, dlqItem);
-    task.status = "dead_letter";
-
-    EventStream.getInstance().emit({
-      type: "task.dlq",
-      payload: { dlqItem }
-    });
-
-    return dlqItem;
-  }
-
-  /**
-   * Retrieves all items in Dead Letter Queue
-   */
-  public getDLQ(): DeadLetterTask[] {
-    return Array.from(this.deadLetterQueue.values());
-  }
-
-  /**
-   * Remove or recover from DLQ
-   */
-  public removeDLQ(taskId: string): boolean {
-    return this.deadLetterQueue.delete(taskId);
-  }
-
-  /**
-   * Rollback a task to its latest valid checkpoint
-   */
-  public rollbackTaskToCheckpoint(task: Task, targetCheckpointId?: string): {
-    success: boolean;
-    restoredStepIndex: number;
-    restoredCheckpoint?: TaskStepCheckpoint;
-    message: string;
-  } {
-    if (!task.checkpoints || task.checkpoints.length === 0) {
-      return {
-        success: false,
-        restoredStepIndex: 0,
-        message: "No checkpoints available to rollback for task " + task.id
-      };
-    }
-
-    // Find requested checkpoint or default to the most recent one
-    let targetCp = task.checkpoints[task.checkpoints.length - 1];
-    if (targetCheckpointId) {
-      const found = task.checkpoints.find(c => c.checkpointId === targetCheckpointId);
-      if (found) targetCp = found;
-    }
-
-    // Reset steps after target checkpoint
-    task.steps.forEach((step, idx) => {
-      if (idx > targetCp.stepIndex) {
-        step.status = "pending";
-        step.output = undefined;
-        step.error = undefined;
-        step.retryCount = 0;
-      } else if (idx === targetCp.stepIndex) {
-        step.status = "running";
+      try {
+        const res = await primaryFn();
+        this.retryTracker.set(actionKey, 0);
+        const report: FaultReport = {
+          id: `fault_${Date.now()}`,
+          subsystem,
+          category,
+          rawError: error?.message || String(error),
+          retryAttempt: currentRetries + 1,
+          maxRetries: this.MAX_RETRIES,
+          resolved: true,
+          actionTaken: `Executed safe backoff retry (${delay}ms) successfully.`,
+          timestamp: new Date().toISOString()
+        };
+        this.recordFault(report);
+        eventBusV112.emit("RECOVERY_COMPLETED", { subsystem, resolved: true });
+        return { success: true, result: res, report };
+      } catch (retryErr: any) {
+        console.warn(`[SelfHealingEngine] Retry ${currentRetries + 1} failed:`, retryErr);
       }
-    });
+    }
 
-    task.currentStepIndex = targetCp.stepIndex;
-    task.status = "running";
-    task.updatedAt = new Date().toISOString();
-
-    EventStream.getInstance().emit({
-      type: "task.rollback",
-      payload: {
-        taskId: task.id,
-        checkpointId: targetCp.checkpointId,
-        restoredStepIndex: targetCp.stepIndex
+    // 3. Fallback Cascade if primary retry failed or exhausted
+    if (fallbackFn) {
+      try {
+        const fallbackRes = await fallbackFn();
+        this.retryTracker.set(actionKey, 0);
+        const report: FaultReport = {
+          id: `fault_${Date.now()}`,
+          subsystem,
+          category,
+          rawError: error?.message || String(error),
+          retryAttempt: currentRetries,
+          maxRetries: this.MAX_RETRIES,
+          resolved: true,
+          actionTaken: "Engaged safe secondary fallback cascade successfully.",
+          timestamp: new Date().toISOString()
+        };
+        this.recordFault(report);
+        eventBusV112.emit("RECOVERY_COMPLETED", { subsystem, resolved: true, fallback: true });
+        return { success: true, result: fallbackRes, report };
+      } catch (fallbackErr: any) {
+        console.warn(`[SelfHealingEngine] Secondary fallback also failed:`, fallbackErr);
       }
-    });
+    }
 
-    return {
-      success: true,
-      restoredStepIndex: targetCp.stepIndex,
-      restoredCheckpoint: targetCp,
-      message: `Task ${task.id} rolled back to checkpoint ${targetCp.checkpointId} (Step ${targetCp.stepIndex + 1}).`
+    // 4. Clean Unresolved Graceful Reporting
+    this.retryTracker.set(actionKey, 0);
+    const report: FaultReport = {
+      id: `fault_${Date.now()}`,
+      subsystem,
+      category,
+      rawError: error?.message || String(error),
+      retryAttempt: currentRetries,
+      maxRetries: this.MAX_RETRIES,
+      resolved: false,
+      actionTaken: "Fault could not be auto-recovered. Graceful degradation response generated.",
+      timestamp: new Date().toISOString()
     };
+    this.recordFault(report);
+    eventBusV112.emit("RECOVERY_COMPLETED", { subsystem, resolved: false });
+    return { success: false, report };
+  }
+
+  private recordFault(report: FaultReport): void {
+    this.faultHistory.unshift(report);
+    if (this.faultHistory.length > 50) {
+      this.faultHistory.pop();
+    }
+  }
+
+  public getHistory(): FaultReport[] {
+    return [...this.faultHistory];
   }
 }
+
+export const selfHealingEngine = SelfHealingEngine.getInstance();
