@@ -1,236 +1,273 @@
-import { eventBus } from "./EventBus";
+import { SpeechRecognitionService, SpeechResult } from "./SpeechRecognition";
+import { TextToSpeechService } from "./TextToSpeech";
+import { WakeWordDetector } from "./WakeWordDetector";
+import { VoiceCommandsParser, VoiceCommandIntent } from "./VoiceCommands";
+import { VoiceAgentRouter, VoiceRouterCallbacks } from "./VoiceAgentRouter";
 
-export type VoiceLanguage = "hi-IN" | "en-US" | "en-IN";
-
-export interface VoiceEngineConfig {
-  language: VoiceLanguage;
-  continuous: boolean;
-  rate: number;
-  pitch: number;
-  wakeWordEnabled: boolean;
+export interface VoiceHistoryEntry {
+  id: string;
+  timestamp: string;
+  type: "user" | "system";
+  text: string;
+  intentAction?: string;
 }
 
 export class VoiceEngine {
-  private static instance: VoiceEngine;
-  private recognition: any = null;
+  private speechRecognition: SpeechRecognitionService;
+  private tts: TextToSpeechService;
+  private wakeWordDetector: WakeWordDetector;
+  private parser: VoiceCommandsParser;
+  private router: VoiceAgentRouter;
+
   private isListening: boolean = false;
   private isSpeaking: boolean = false;
-  private config: VoiceEngineConfig = {
-    language: "en-IN",
-    continuous: false,
-    rate: 1.0,
-    pitch: 1.0,
-    wakeWordEnabled: false
-  };
+  private wakeWordActive: boolean = false;
 
-  private constructor() {
-    this.initRecognition();
-  }
+  private onStateChange: (state: {
+    isListening: boolean;
+    isSpeaking: boolean;
+    wakeWordActive: boolean;
+    currentTranscript: string;
+    micLevel: number;
+    history: VoiceHistoryEntry[];
+  }) => void = () => {};
 
-  public static getInstance(): VoiceEngine {
-    if (!VoiceEngine.instance) {
-      VoiceEngine.instance = new VoiceEngine();
-    }
-    return VoiceEngine.instance;
-  }
+  private currentTranscript: string = "";
+  private micLevel: number = 0;
+  private history: VoiceHistoryEntry[] = [];
+  
+  // Real Mic Analyzer instances
+  private audioContext: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private dataArray: Uint8Array | null = null;
+  private animationFrameId: number | null = null;
+  private stream: MediaStream | null = null;
 
-  private initRecognition() {
-    if (typeof window === "undefined") return;
+  constructor(callbacks: Omit<VoiceRouterCallbacks, "onFeedbackOutput">) {
+    this.speechRecognition = new SpeechRecognitionService();
+    this.tts = new TextToSpeechService();
+    this.wakeWordDetector = new WakeWordDetector();
+    this.parser = new VoiceCommandsParser();
 
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      this.recognition = new SpeechRecognition();
-      this.recognition.continuous = this.config.continuous;
-      this.recognition.interimResults = true;
-      this.recognition.lang = this.config.language;
-    }
-  }
-
-  public isSupported(): boolean {
-    if (typeof window === "undefined") return false;
-    return Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
-  }
-
-  public isTtsSupported(): boolean {
-    if (typeof window === "undefined") return false;
-    return "speechSynthesis" in window;
-  }
-
-  /**
-   * Starts listening with event callbacks
-   */
-  public startListening(
-    onResult: (text: string, isFinal: boolean) => void,
-    onError?: (error: string) => void
-  ): boolean {
-    if (!this.recognition) {
-      this.initRecognition();
-    }
-    if (!this.recognition) {
-      onError?.("SpeechRecognition not supported in this browser.");
-      return false;
-    }
-
-    if (this.isListening) {
-      this.stopListening();
-    }
-
-    // Stop speaking if currently in progress (Interrupt support)
-    this.interrupt();
-
-    this.recognition.lang = this.config.language;
-    this.recognition.continuous = this.config.continuous;
-
-    this.recognition.onstart = () => {
-      this.isListening = true;
-      eventBus.emit("VOICE_STARTED", { language: this.config.language });
-    };
-
-    this.recognition.onresult = (event: any) => {
-      let interim = "";
-      let finalTranscript = "";
-
-      for (let i = event.resultIndex; i < event.results.length; ++i) {
-        if (event.results[i].isFinal) {
-          finalTranscript += event.results[i][0].transcript;
-        } else {
-          interim += event.results[i][0].transcript;
-        }
+    // Map router to speak actions and local state storage
+    this.router = new VoiceAgentRouter({
+      ...callbacks,
+      onFeedbackOutput: (text, lang) => {
+        this.addHistoryEntry("system", text);
+        this.tts.speak(
+          text,
+          lang,
+          () => {
+            this.isSpeaking = true;
+            this.notifyState();
+          },
+          () => {
+            this.isSpeaking = false;
+            this.notifyState();
+            // If in continuous wake word mode, resume listening automatically
+            if (this.wakeWordActive) {
+              this.startListening();
+            }
+          }
+        );
       }
-
-      const activeText = finalTranscript || interim;
-
-      // Wake-word checking: "Hey JSJ"
-      if (this.config.wakeWordEnabled && activeText.toLowerCase().includes("hey jsj")) {
-        console.log("[VoiceEngine] Wake phrase 'Hey JSJ' detected in active audio stream.");
-      }
-
-      if (finalTranscript) {
-        onResult(finalTranscript.trim(), true);
-      } else if (interim) {
-        onResult(interim.trim(), false);
-      }
-    };
-
-    this.recognition.onerror = (event: any) => {
-      this.isListening = false;
-      eventBus.emit("VOICE_STOPPED", { error: event.error });
-      onError?.(event.error || "Speech recognition error");
-    };
-
-    this.recognition.onend = () => {
-      this.isListening = false;
-      eventBus.emit("VOICE_STOPPED", { reason: "ended" });
-    };
-
-    try {
-      this.recognition.start();
-      return true;
-    } catch (e: any) {
-      onError?.(e?.message || "Failed to start microphone");
-      return false;
-    }
+    });
   }
 
-  public stopListening(): void {
-    if (this.recognition && this.isListening) {
-      try {
-        this.recognition.stop();
-      } catch {}
-      this.isListening = false;
-      eventBus.emit("VOICE_STOPPED", { reason: "stopped_by_user" });
-    }
+  public registerStateListener(listener: typeof this.onStateChange) {
+    this.onStateChange = listener;
+    this.notifyState();
   }
 
-  /**
-   * Text-to-Speech Output
-   */
-  public speak(text: string, onDone?: () => void): void {
-    if (!this.isTtsSupported()) {
-      onDone?.();
-      return;
-    }
-
-    this.interrupt();
-
-    // Clean markdown and formatting tags before speaking
-    const cleanText = text
-      .replace(/```[\s\S]*?```/g, "Code block omitted.")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/[*_#~]/g, "")
-      .trim();
-
-    if (!cleanText) {
-      onDone?.();
-      return;
-    }
-
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.lang = this.config.language;
-    utterance.rate = this.config.rate;
-    utterance.pitch = this.config.pitch;
-
-    // Pick a natural voice if available
-    const voices = window.speechSynthesis.getVoices();
-    const langCode = this.config.language.slice(0, 2);
-    const matchingVoice = voices.find(v => v.lang.startsWith(langCode) || v.lang.startsWith("en"));
-    if (matchingVoice) {
-      utterance.voice = matchingVoice;
-    }
-
-    utterance.onstart = () => {
-      this.isSpeaking = true;
-    };
-
-    utterance.onend = () => {
-      this.isSpeaking = false;
-      onDone?.();
-    };
-
-    utterance.onerror = () => {
-      this.isSpeaking = false;
-      onDone?.();
-    };
-
-    window.speechSynthesis.speak(utterance);
-  }
-
-  /**
-   * Interrupts both microphone and active speech playback
-   */
-  public interrupt(): void {
-    if (this.isTtsSupported() && window.speechSynthesis.speaking) {
-      window.speechSynthesis.cancel();
-    }
-    this.isSpeaking = false;
-  }
-
-  public setLanguage(lang: VoiceLanguage): void {
-    this.config.language = lang;
-    if (this.recognition) {
-      this.recognition.lang = lang;
-    }
-  }
-
-  public setContinuous(continuous: boolean): void {
-    this.config.continuous = continuous;
-    if (this.recognition) {
-      this.recognition.continuous = continuous;
-    }
-  }
-
-  public setWakeWordEnabled(enabled: boolean): void {
-    this.config.wakeWordEnabled = enabled;
-  }
-
-  public getStatus(): { isListening: boolean; isSpeaking: boolean; config: VoiceEngineConfig } {
-    return {
+  private notifyState() {
+    this.onStateChange({
       isListening: this.isListening,
       isSpeaking: this.isSpeaking,
-      config: { ...this.config }
+      wakeWordActive: this.wakeWordActive,
+      currentTranscript: this.currentTranscript,
+      micLevel: this.micLevel,
+      history: [...this.history]
+    });
+  }
+
+  private addHistoryEntry(type: "user" | "system", text: string, intentAction?: string) {
+    const entry: VoiceHistoryEntry = {
+      id: "v-" + Math.random().toString(36).substring(2, 9),
+      timestamp: new Date().toLocaleTimeString(),
+      type,
+      text,
+      intentAction
     };
+    this.history = [entry, ...this.history].slice(0, 50); // Keep last 50 transactions
+    this.notifyState();
+  }
+
+  public setLanguage(lang: "en-US" | "hi-IN" | "hinglish") {
+    this.speechRecognition.setLanguage(lang);
+  }
+
+  public toggleWakeWord(enabled: boolean) {
+    this.wakeWordActive = enabled;
+    if (enabled) {
+      this.wakeWordDetector.start(() => {
+        // Detected!
+        this.tts.speak(
+          "Yes, I am listening. How can I assist you?",
+          "en-US",
+          () => {
+            this.isSpeaking = true;
+            this.notifyState();
+          },
+          () => {
+            this.isSpeaking = false;
+            this.notifyState();
+            this.startListening();
+          }
+        );
+      });
+      // Start listening for wake words
+      this.startListening();
+    } else {
+      this.wakeWordDetector.stop();
+      this.stopListening();
+    }
+    this.notifyState();
+  }
+
+  public startListening() {
+    if (this.isListening) return;
+    this.isSpeaking = false;
+    this.tts.cancel();
+
+    this.currentTranscript = "Listening...";
+    this.notifyState();
+
+    this.speechRecognition.start(
+      (result: SpeechResult) => {
+        this.currentTranscript = result.text;
+        
+        if (this.wakeWordActive) {
+          const triggered = this.wakeWordDetector.processStreamText(result.text);
+          if (triggered) {
+            this.currentTranscript = "Wake Word Detected!";
+            this.notifyState();
+            return;
+          }
+        }
+
+        if (result.isFinal) {
+          const finalResult = result.text;
+          this.addHistoryEntry("user", finalResult);
+          
+          // Parse & Route
+          const intent = this.parser.parseTranscript(finalResult);
+          this.router.routeIntent(intent);
+          this.currentTranscript = "";
+        }
+        this.notifyState();
+      },
+      (error: string) => {
+        console.error("VoiceEngine recognition error:", error);
+        this.currentTranscript = `Error: ${error}`;
+        this.isListening = false;
+        this.notifyState();
+      },
+      () => {
+        this.isListening = false;
+        this.notifyState();
+      }
+    );
+
+    this.isListening = true;
+    this.startMicrophoneAnalysis();
+    this.notifyState();
+  }
+
+  public stopListening() {
+    this.speechRecognition.stop();
+    this.isListening = false;
+    this.currentTranscript = "";
+    this.stopMicrophoneAnalysis();
+    this.notifyState();
+  }
+
+  public speakManualResponse(text: string, lang: "en-US" | "hi-IN" = "en-US") {
+    this.tts.speak(text, lang, () => {
+      this.isSpeaking = true;
+      this.notifyState();
+    }, () => {
+      this.isSpeaking = false;
+      this.notifyState();
+    });
+  }
+
+  public clearHistory() {
+    this.history = [];
+    this.notifyState();
+  }
+
+  // Micro-analyzer for sensitivity bar updating
+  private startMicrophoneAnalysis() {
+    if (typeof window === "undefined" || !navigator.mediaDevices) return;
+
+    navigator.mediaDevices.getUserMedia({ audio: true }).then((mediaStream) => {
+      this.stream = mediaStream;
+      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+      this.audioContext = new AudioContextClass();
+      const source = this.audioContext.createMediaStreamSource(mediaStream);
+      
+      this.analyser = this.audioContext.createAnalyser();
+      this.analyser.fftSize = 256;
+      source.connect(this.analyser);
+      
+      const bufferLength = this.analyser.frequencyBinCount;
+      this.dataArray = new Uint8Array(bufferLength);
+
+      const updateMeter = () => {
+        if (!this.analyser || !this.dataArray) return;
+        this.analyser.getByteFrequencyData(this.dataArray);
+        
+        let sum = 0;
+        for (let i = 0; i < this.dataArray.length; i++) {
+          sum += this.dataArray[i];
+        }
+        
+        // Map average frequency level into [0, 100] microscale
+        const average = sum / this.dataArray.length;
+        this.micLevel = Math.min(100, Math.round((average / 255) * 350)); // Scale up nicely
+        
+        this.notifyState();
+        this.animationFrameId = requestAnimationFrame(updateMeter);
+      };
+
+      updateMeter();
+    }).catch((err) => {
+      console.warn("Failed to capture mic volume stream", err);
+      // Fallback: simple animated sensitivity helper
+      const simulateLevel = () => {
+        if (!this.isListening) return;
+        this.micLevel = Math.floor(Math.random() * 25) + (this.currentTranscript.length > 12 ? 40 : 10);
+        this.notifyState();
+        this.animationFrameId = requestAnimationFrame(simulateLevel);
+      };
+      simulateLevel();
+    });
+  }
+
+  private stopMicrophoneAnalysis() {
+    if (this.animationFrameId) {
+      cancelAnimationFrame(this.animationFrameId);
+      this.animationFrameId = null;
+    }
+    if (this.stream) {
+      this.stream.getTracks().forEach((track) => track.stop());
+      this.stream = null;
+    }
+    if (this.audioContext) {
+      this.audioContext.close();
+      this.audioContext = null;
+    }
+    this.micLevel = 0;
+    this.notifyState();
   }
 }
-
-export const voiceEngine = VoiceEngine.getInstance();
